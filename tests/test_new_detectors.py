@@ -94,3 +94,31 @@ def test_new_detectors_stay_silent_on_all_real_runs():
 def test_healthy_run_stays_clean():
     found = names(examples_traces.EXAMPLES["Healthy run (no failures)"]["steps"])
     assert "REDUNDANT_TOOL_CALL" not in found and "COST_RUNAWAY" not in found
+
+
+def test_repeated_weather_calls_with_different_args_and_results_are_not_a_loop():
+    steps = [tool("get_weather", {"city": city}, {"temp": temp})
+             for city, temp in (("Boston", 8), ("Miami", 26), ("Seattle", 12))]
+    assert "INFINITE_LOOP" not in names(steps)
+
+
+def test_repeated_weather_calls_with_different_args_and_missing_results_are_not_a_loop():
+    steps = [{"type": "TOOL_CALL", "tool_name": "get_weather", "args": {"city": city}}
+             for city in ("Boston", "Miami", "Seattle")]
+    assert "INFINITE_LOOP" not in names(steps)
+
+
+def test_same_canonical_tool_args_are_a_loop():
+    args = [{"city": "Boston", "unit": "C"}, {"unit": "C", "city": "Boston"}]
+    steps = [tool("get_weather", args[i % 2], {"temp": i}) for i in range(3)]
+    report = app.replay_trace({"name": "weather", "steps": steps})
+    assert any(p.name == "INFINITE_LOOP" and "same args" in p.description
+               for p in report.failure_patterns)
+
+
+def test_identical_tool_results_with_different_args_are_a_loop():
+    steps = [tool("get_weather", {"city": city}, {"error": "unavailable"})
+             for city in ("Boston", "Miami", "Seattle")]
+    report = app.replay_trace({"name": "weather", "steps": steps})
+    assert any(p.name == "INFINITE_LOOP" and "same result" in p.description
+               for p in report.failure_patterns)

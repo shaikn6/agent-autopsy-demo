@@ -1,0 +1,20 @@
+written_utc: 2026-11-25T06:23:31Z (after dev-only runs with the final engine, before any test file was scored; HF job autopsy-devA)
+who&when attribution, chosen on dev: rule earliest/requester/positional (dev pooled step 15/92, agent 38/92)
+who&when positional index fit on dev: Algorithm-Generated 1, Hand-Crafted 8; majority agent: verification_expert, websurfer
+fresh MAD thresholds fit on dev (flag n_steps > t): AG2 length 7, engine_or_length 7; MetaGPT length 6, engine_or_length 6
+fresh MAD primary results: per framework (pooled is confounded by framework clean rates)
+fresh MAD conversion failures on dev: 0; policy: a failed conversion counts as not flagged with n_steps 0
+engine and scorer files at scoring time (sha256):
+  bc473cdaf93fb7cfeb060dd8cc0c903ec260b134ab610bd36fd855fc68f70cdf  autopsy/__init__.py
+  9f3dc477ed345c3edbd76891ae8efbb2b5af49a40c299a31a306faef8b6124f2  autopsy/graph.py
+  4aafcde5396130a05ab27c56ed2a0e75c0320e2ef3c044698e4410c4b5c797a7  autopsy/llm_summary.py
+  0e6e3315a8353c893d0427f7f3b2e0e8236c8cc127de2d3766625e1fbcfa0448  autopsy/patterns.py
+  2d166bf5b52c5024fba3a144760f2cd510cd01aaa1c5274b3ee4960573b9dcf5  autopsy/report.py
+  a740072acbdb83be959e20f8c77afc3be5502a9064061803b72e2ed5f316d6a5  autopsy/tracer.py
+  56230f3e347cf6524af4dfd4281156fd420f7c0b561ca778ebbc60a4c0fd3bfb  app.py
+  87e59864f19117f7c7574c638a5bf44a759ddaf194b2ad2fcc1d8f40d2e39dcb  eval/convert.py
+  260311849697080e0ef1593ea93fc4232dc6a402e52e0aae7ea11b409f17c58a  eval/splits.py
+  9b8c7d6975ba3d4f2e10aaa4a932771a4bf8a3f3ea630369a3ce4a177d3530c1  eval/attribution.py
+  389582458aef74cc959af86f2bc3d6c06556c6499907b3bfb4aab1953a760691  eval/fresh_eval.py
+  9f2d128ce1c4ce1440dc64d309d74ce19f1886595059ad4fec3da602e7b0e0ee  eval/run_eval.py
+llm judge (eval/llm_judge.py) prompt and parser fixed before scoring, 2026-11-25T06:46:54Z: sha256 49664175dd0e04e13872cfd248cf9259e58ef74c9d0347211b4bd4984205cedc; model Qwen/Qwen2.5-7B-Instruct@a09a35458c702b33eeacc393d103063234e8bc28; scored once on the frozen Who&When test half

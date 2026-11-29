@@ -1,0 +1,51 @@
+written_utc: 2026-11-25T10:10Z
+subject: correction note for frozen/dev_choices_and_engine.sha256.txt (that file is left unchanged)
+
+1. Which app.py was scored
+- dev_choices_and_engine.sha256.txt lists app.py as 56230f3e347cf6524af4dfd4281156fd420f7c0b561ca778ebbc60a4c0fd3bfb.
+  No commit of this Space ever held that file. Space commit bc9b1cff has app.py 89c823284cd9..., and 821cbf5e has
+  457a5365eab1.... The 56230f version existed only in the working copy that was shipped to the scoring jobs.
+- The HF job autopsy-score (job id 6b067eedd0582cfbbefdcc11, python:3.11-slim, created 2026-11-25T06:23:41Z,
+  finished 06:45:38Z) received its repo as a tarball inside the job spec. The app.py in that tarball hashes to
+  56230f..., so the manifest is correct about the scored file. A byte copy is frozen/app_at_scoring.py.txt.
+  Job specs are private to the account, so an outside reader cannot check this step; the copy and the tests are
+  what can be checked.
+- The scoring job printed its three result files into its log. Decoded, they are byte-identical to the committed
+  eval/results.json (3bf33128...), eval/attribution_results.json (f95730ab...) and eval/fresh_results.json
+  (3f7f2d81...).
+
+2. What changed after scoring
+- app.py (scored 56230f... -> now 809e4d09d37eb4db31babca06e7ecde52c5f0d330271e90ef3aa793183b88880): wording
+  ("flame graph" -> "execution graph"), the evaluation panel moved to evaluation_tables.py, the summary line shown
+  above the accordion, step numbers in the post-mortem, and a fuller schema hint. replay_trace, every top-level
+  name it uses and MAX_STEPS are unchanged (tests/test_engine_manifest.py checks this against
+  frozen/app_at_scoring.py.txt).
+- autopsy/patterns.py (scored 0e6e3315... -> now 1b387dc27785f8f7d75764c77aa4502e793bd09a37b081f804cc9490a4774bcb):
+  the embedding model is now loaded from Qdrant/all-MiniLM-L6-v2-onnx at revision
+  d13954661f83248295ba75c1ed411eef3b7b936e instead of whatever fastembed 0.9.1 resolves as main. The scoring job
+  did not record the revision it fetched; d1395466 is inferred: it has been the repo's head since 2026-09-30 and
+  fastembed 0.9.1 resolves main. The byte-identical rerun below is consistent with that. model.onnx sha256
+  bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5 (job autopsy-r3-embedprobe).
+- The other ten files in the scoring-time list are unchanged.
+- dev_choices_and_engine.sha256.txt itself gained one line after the scoring job started: the LLM judge line
+  (2026-11-25T06:46:54Z). It covers eval/llm_judge.py, which autopsy-score did not run. Nothing else in it changed.
+
+3. Could results be affected? Checked by rerun, not argued
+- Current manifest of the twelve engine and scorer files: eval/engine_manifest.sha256.txt. It was uploaded to the
+  private dataset 9mark9/push10-scratch (agent-autopsy-demo/round3/engine_manifest.sha256.txt), commit
+  2afbcffc48ae8079f9edddde243fdc576eb02a03 at 2026-11-25T09:50:25Z, before the rerun.
+- Rerun: HF job autopsy-r3-final (id 6b06af9ed0582cfbbefe2db8, python:3.11-slim, 09:51:37Z to 10:02:31Z) ran
+  eval/reproduce.sh on the final files (manifest check passed, embedder loaded from
+  .../snapshots/d13954661f83248295ba75c1ed411eef3b7b936e). Log lines:
+    COMPARE results committed=3bf33128...0634cd rerun=3bf33128...0634cd bytes_identical=True
+    COMPARE attribution_results committed=f95730ab...0efb9a rerun=f95730ab...0efb9a bytes_identical=True per_run: n=184 identical=True differing=0
+    COMPARE fresh_results committed=3f7f2d81...cae39c rerun=3f7f2d81...cae39c bytes_identical=True per_trace: n=1027 identical=True differing=0
+  So every per-run output and every reported number is the same with the current files. This was a regression
+  check only. No rule, threshold or choice was changed, and the test sets were not used for any decision.
+
+4. Data files
+- The two frozen test data files (mad_fresh_test.jsonl, the canonical Who&When test JSONL) are not in the
+  repository, so their sha256 cannot be checked from the repo alone. eval/attribution.py and eval/fresh_eval.py
+  rebuild them from the pinned dataset revisions and refuse to score on a mismatch. In the rerun they matched
+  (mad_fresh_test.jsonl sha256=c2383a39...1d2ac n=616; the Who&When check passed, as the scorer otherwise exits).
+  The id lists that are in the repo are checked by tests/test_frozen_ids.py.

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import math
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
+from threading import Lock
 
 from .graph import ExecutionGraph, StepType
 
@@ -46,12 +47,13 @@ class FailurePatternDetector:
 
     def detect(self, graph: ExecutionGraph) -> list[FailurePattern]:
         patterns: list[FailurePattern] = []
-        patterns.extend(self._detect_infinite_loop(graph))
+        loops = self._detect_infinite_loop(graph)
+        patterns.extend(loops)
         patterns.extend(self._detect_tool_storm(graph))
         patterns.extend(self._detect_token_explosion(graph))
         patterns.extend(self._detect_goal_drift(graph))
         patterns.extend(self._detect_empty_tool_loop(graph))
-        patterns.extend(self._detect_redundant_tool_calls(graph))
+        patterns.extend(self._detect_redundant_tool_calls(graph, loops))
         # TOKEN_EXPLOSION already owns the last oversized call; do not double-report it as a cost runaway.
         if not any(p.name == "TOKEN_EXPLOSION" for p in patterns):
             patterns.extend(self._detect_cost_runaway(graph))
@@ -65,7 +67,7 @@ class FailurePatternDetector:
     # ------------------------------------------------------------------
 
     def _detect_infinite_loop(self, graph: ExecutionGraph) -> list[FailurePattern]:
-        """INFINITE_LOOP: the same prompt or tool name repeats >= 3 times."""
+        """INFINITE_LOOP: the same prompt, tool arguments, or tool result repeats >= 3 times."""
         patterns: list[FailurePattern] = []
 
         # Check LLM calls — identical full prompts. A prefix is not enough: every call of an agent with a
@@ -75,6 +77,9 @@ class FailurePatternDetector:
         prompt_node_map: dict[str, list[str]] = {}
         for node in llm_nodes:
             prompt = str(node["metadata"].get("prompt", ""))
+            # Missing prompt text provides no evidence of repetition.
+            if not prompt.strip():
+                continue
             prompt_counter[prompt] += 1
             prompt_node_map.setdefault(prompt, []).append(node["id"])
 
@@ -95,29 +100,35 @@ class FailurePatternDetector:
                     )
                 )
 
-        # Check tool calls — same tool name repeated
-        tool_nodes = graph.steps_of_type(StepType.TOOL_CALL)
-        tool_counter: Counter[str] = Counter()
-        tool_node_map: dict[str, list[str]] = {}
-        for node in tool_nodes:
-            tool = str(node["metadata"].get("tool_name", "unknown"))
-            tool_counter[tool] += 1
-            tool_node_map.setdefault(tool, []).append(node["id"])
+        # Check repetitions within each tool, keeping the IDs of the matching calls.
+        tool_groups: dict[tuple[str, str, str], list[str]] = {}
+        for node in graph.steps_of_type(StepType.TOOL_CALL):
+            metadata = node["metadata"]
+            tool = str(metadata.get("tool_name", "unknown"))
+            for reason, value in (("the same args", metadata.get("args", {})),
+                                  ("the same result", metadata.get("result"))):
+                if reason == "the same result" and value in self._EMPTY_RESULTS:
+                    continue
+                key = (tool, reason, json.dumps(value, sort_keys=True, default=str))
+                tool_groups.setdefault(key, []).append(node["id"])
 
-        for tool, count in tool_counter.items():
-            if count >= self.LOOP_REPEAT_THRESHOLD:
-                patterns.append(
-                    FailurePattern(
-                        name="INFINITE_LOOP",
-                        severity="HIGH",
-                        description=f"Tool '{tool}' called {count} times — possible loop.",
-                        step_ids=tool_node_map[tool],
-                        recommendation=(
-                            "Guard tool re-invocation with a result-equality check. "
-                            "Return early if consecutive results are identical."
-                        ),
-                    )
+        reported: set[tuple[str, ...]] = set()
+        for (tool, reason, _), step_ids in tool_groups.items():
+            if len(step_ids) < self.LOOP_REPEAT_THRESHOLD or tuple(step_ids) in reported:
+                continue
+            reported.add(tuple(step_ids))
+            patterns.append(
+                FailurePattern(
+                    name="INFINITE_LOOP",
+                    severity="HIGH",
+                    description=f"Tool '{tool}' called {len(step_ids)} times with {reason} — possible loop.",
+                    step_ids=step_ids,
+                    recommendation=(
+                        "Guard tool re-invocation with an argument or result-equality check. "
+                        "Return early if arguments or results repeat."
+                    ),
                 )
+            )
 
         return patterns
 
@@ -218,23 +229,24 @@ class FailurePatternDetector:
         bag-of-words count, so a prompt that restates the objective in different
         words is recognised as on-goal instead of being mistaken for drift.
 
-        Needs three LLM calls and two off-goal prompts in a row. A single different
+        Needs three non-empty prompts and two off-goal prompts in a row. A single different
         final prompt (a formatting or wrap-up step) is normal agent behaviour.
         """
-        llm_nodes = graph.steps_of_type(StepType.LLM_CALL)
-        if len(llm_nodes) < 3:
+        prompts = [
+            (node["id"], str(node["metadata"].get("prompt", "")).strip())
+            for node in graph.steps_of_type(StepType.LLM_CALL)
+        ]
+        prompts = [(step_id, prompt) for step_id, prompt in prompts if prompt]
+        if len(prompts) < 3:
             return []
 
         # Embedding model when available (threshold GOAL_DRIFT_THRESHOLD); if it
         # cannot load, degrade to the bag-of-words cosine on its own threshold.
         similarity, threshold = _goal_similarity_backend(self.GOAL_DRIFT_THRESHOLD)
 
-        first_prompt = str(llm_nodes[0]["metadata"].get("prompt", ""))
-        tail = llm_nodes[-2:]
-        sims = [
-            similarity(first_prompt, str(n["metadata"].get("prompt", "")))
-            for n in tail
-        ]
+        first_id, first_prompt = prompts[0]
+        tail = prompts[-2:]
+        sims = [similarity(first_prompt, prompt) for _, prompt in tail]
         if all(sim < threshold for sim in sims):
             return [
                 FailurePattern(
@@ -244,7 +256,7 @@ class FailurePatternDetector:
                         f"The last two LLM prompts diverged from the initial objective "
                         f"(similarity={max(sims):.2f} or lower, threshold={threshold})."
                     ),
-                    step_ids=[llm_nodes[0]["id"], *[n["id"] for n in tail]],
+                    step_ids=[first_id, *[step_id for step_id, _ in tail]],
                     recommendation=(
                         "Pin the original objective in a system prompt. "
                         "Re-inject the goal into the context at regular intervals."
@@ -303,20 +315,22 @@ class FailurePatternDetector:
 
         return patterns
 
-    def _detect_redundant_tool_calls(self, graph: ExecutionGraph) -> list[FailurePattern]:
+    def _detect_redundant_tool_calls(
+        self, graph: ExecutionGraph, loops: list[FailurePattern]
+    ) -> list[FailurePattern]:
         """REDUNDANT_TOOL_CALL: the same tool is called again with identical arguments.
 
         Only fires when the agent already had a usable answer: every occurrence returned a non-empty result and no
         ERROR step sits between the duplicates. A retry after an empty result or an error is legitimate recovery
-        (UNRECOVERED_ERROR / EMPTY_TOOL_LOOP cover those), not a redundant re-fetch. A tool already flagged by
-        INFINITE_LOOP (same name 3+ times) is left to that detector.
+        (UNRECOVERED_ERROR / EMPTY_TOOL_LOOP cover those), not a redundant re-fetch. A group already covered by
+        INFINITE_LOOP is left to that detector.
         """
         nodes = graph.nodes()
         tool_nodes = [n for n in nodes if n["type"] == StepType.TOOL_CALL]
         if len(tool_nodes) < self.REDUNDANT_CALL_THRESHOLD:
             return []
 
-        name_counts = Counter(str(n["metadata"].get("tool_name", "")) for n in tool_nodes)
+        loop_steps = [set(pattern.step_ids) for pattern in loops if pattern.severity == "HIGH"]
         index = {n["id"]: i for i, n in enumerate(nodes)}
         error_indices = [i for i, n in enumerate(nodes) if n["type"] == StepType.ERROR]
 
@@ -330,8 +344,8 @@ class FailurePatternDetector:
         for (tool, _args_key), occ in groups.items():
             if len(occ) < self.REDUNDANT_CALL_THRESHOLD:
                 continue
-            if name_counts[tool] >= self.LOOP_REPEAT_THRESHOLD:
-                continue  # INFINITE_LOOP already owns this tool
+            if any(steps.issuperset(n["id"] for n in occ) for steps in loop_steps):
+                continue  # INFINITE_LOOP already covers these calls
             if any(x["metadata"].get("result") in self._EMPTY_RESULTS for x in occ):
                 continue  # an empty result makes the re-call a legitimate retry
             lo, hi = index[occ[0]["id"]], index[occ[-1]["id"]]
@@ -447,18 +461,27 @@ class FailurePatternDetector:
 
         return patterns
 
+    def _is_failed_result(self, result: object) -> bool:
+        # Some tools return failure messages as ordinary result values. A missing or empty result is not treated
+        # as a failure: many traces omit results, and repeated empty results are EMPTY_TOOL_LOOP's job.
+        return (
+            (isinstance(result, dict) and bool(result.get("error")))
+            or (isinstance(result, str) and result.strip().lower().startswith(("error", "exception", "traceback")))
+        )
+
     def _detect_unrecovered_error(self, graph: ExecutionGraph) -> list[FailurePattern]:
         """UNRECOVERED_ERROR: an error occurred and no tool call succeeded afterwards.
 
         ERROR_CASCADE needs consecutive errors, but in a real agent every error is followed by an LLM call that
         decides what to do next, so errors are never adjacent. This catches the agent that gives up (or answers
         without the data it needed) after a failure instead of retrying or escalating.
+        Only a later tool call whose result is not an error message clears the pending error.
         """
         pending: str | None = None
         for node in graph.nodes():
             if node["type"] == StepType.ERROR:
                 pending = node["id"]
-            elif node["type"] == StepType.TOOL_CALL:
+            elif node["type"] == StepType.TOOL_CALL and not self._is_failed_result(node["metadata"].get("result")):
                 pending = None
         if pending is None:
             return []
@@ -524,11 +547,16 @@ def _cosine_similarity_bow(text_a: str, text_b: str) -> float:
 # than crashing.
 
 _EMBED_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+_EMBED_MODEL_REPO = "Qdrant/all-MiniLM-L6-v2-onnx"
+# Revision used in the published evaluation.
+_EMBED_MODEL_REVISION = "d13954661f83248295ba75c1ed411eef3b7b936e"
 _BOW_FALLBACK_THRESHOLD = 0.30  # the original BoW cosine threshold, kept for degraded mode
 
 _embedder: object | None = None
 _embedder_loaded = False
-_embed_cache: dict[str, tuple[float, ...]] = {}
+_EMBED_CACHE_MAX = 4096
+_embed_cache: OrderedDict[str, tuple[float, ...]] = OrderedDict()
+_embed_cache_lock = Lock()
 
 
 def _get_embedder() -> object | None:
@@ -538,8 +566,10 @@ def _get_embedder() -> object | None:
         _embedder_loaded = True
         try:
             from fastembed import TextEmbedding
+            from huggingface_hub import snapshot_download
 
-            _embedder = TextEmbedding(model_name=_EMBED_MODEL_NAME)
+            path = snapshot_download(_EMBED_MODEL_REPO, revision=_EMBED_MODEL_REVISION)
+            _embedder = TextEmbedding(model_name=_EMBED_MODEL_NAME, specific_model_path=path)
         except Exception:
             _embedder = None  # degrade to bag-of-words
     return _embedder
@@ -550,13 +580,21 @@ def _embed_unit(text: str) -> tuple[float, ...] | None:
     model = _get_embedder()
     if model is None:
         return None
-    if text not in _embed_cache:
-        import numpy as np  # pulled in by fastembed; only imported when a model exists
+    # Keep cache operations atomic across requests without locking model inference.
+    with _embed_cache_lock:
+        if text in _embed_cache:
+            _embed_cache.move_to_end(text)
+            return _embed_cache[text]
 
-        vec = next(iter(model.embed([text])))  # type: ignore[attr-defined]
-        norm = float(np.linalg.norm(vec)) or 1.0
-        _embed_cache[text] = tuple(float(x) / norm for x in vec)
-    return _embed_cache[text]
+    vec = tuple(float(x) for x in next(iter(model.embed([text]))))  # type: ignore[attr-defined]
+    norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+    unit = tuple(x / norm for x in vec)
+    with _embed_cache_lock:
+        _embed_cache[text] = unit
+        _embed_cache.move_to_end(text)
+        if len(_embed_cache) > _EMBED_CACHE_MAX:
+            _embed_cache.popitem(last=False)
+    return unit
 
 
 def _semantic_similarity(text_a: str, text_b: str) -> float:

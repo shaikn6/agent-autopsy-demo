@@ -1,0 +1,7 @@
+frozen_utc: 2026-11-25T04:57:36Z
+source: Kevin355/Who_and_When@59b9fcba1aaed7bbf206b5f4d3c68b8face2f49c (Algorithm-Generated.parquet, Hand-Crafted.parquet)
+split: eval/splits.py whowhen_split, seed 20261124, 50% test within each subset
+file: canonical JSONL of the test rows (id, mistake_agent, mistake_step, history), sorted by id, as built in eval/attribution.py
+sha256=13688369e44758382197436e8bc951bf38e4e460ec0cf7cf2e2980147087472e bytes=2853799 n=92 by_subset=Counter({'Algorithm-Generated': 63, 'Hand-Crafted': 29})
+ids: frozen/whowhen_attribution_test.ids.txt (92 ids, sha256 776648802b39dbbfc130be630ae94eba4339718663d7c2472209446d7084e475)
+status: frozen before any attribution rule was scored on dev or test

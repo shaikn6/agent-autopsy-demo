@@ -1,0 +1,13 @@
+written_utc: 2026-11-25T05:02:04Z (after the test split was frozen, before any attribution rule was scored on dev or test)
+script: eval/attribution.py (its docstring states the same protocol)
+prediction: one message index of the run's history
+step-level accuracy: predicted index == mistake_step (0-based; checked: the speaker at mistake_step equals mistake_agent in most rows)
+agent-level accuracy: speaker of the predicted message == mistake_agent after lowercasing and dropping a trailing parenthesis
+engine rule grid (8 rules), chosen on dev by step-level accuracy, ties by agent-level, then grid order:
+  anchor: earliest step implicated by any detected pattern | first step of the most severe pattern
+  tool owner: the tool message itself | the nearest earlier non-tool message (the requester)
+  no pattern fired: positional baseline index | last message
+baselines: expected accuracy of a random message / random speaker; fixed message index per subset fit on dev; most-blamed agent per subset fit on dev (agent-level only)
+published comparison: Zhang et al. 2025 (arXiv:2505.00212) Table 1, GPT-4o, without ground truth, all runs per subset (quoted, not rerun)
+intervals: Wilson 95% for accuracies; paired bootstrap (2000 resamples, seed 0) for engine minus baseline
+test is scored once with the final engine

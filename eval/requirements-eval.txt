@@ -1,0 +1,4 @@
+-r ../requirements.txt
+pandas==2.3.3
+pyarrow==26.0.1  # parquet backend for pandas.read_parquet
+pytest==9.2.0
