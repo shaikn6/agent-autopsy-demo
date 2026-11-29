@@ -79,7 +79,13 @@ class AutopsyReport:
         ]
 
         if not self.failure_patterns:
-            lines.append("_No failure patterns detected. Agent completed cleanly._")
+            if self.status == "SUCCESS":
+                lines.append("_No failure patterns detected. Agent completed cleanly._")
+            else:
+                lines.append(
+                    f"_No failure patterns detected, but the run is marked {self.status} "
+                    "because the trace records an error or timeout._"
+                )
         else:
             for p in self.failure_patterns:
                 icon = severity_emoji.get(p.severity, "⚪")
@@ -211,7 +217,7 @@ def build_report(
 ) -> AutopsyReport:
     """Convenience factory used by AgentTracer."""
     rid = run_id or str(uuid.uuid4())
-    total_steps = len(graph_dict.get("nodes", []))
+    total_steps = sum(1 for node in graph_dict.get("nodes", []) if node["type"] not in ("START", "END"))
 
     # Rule-based summary (no LLM dependency)
     if not failure_patterns:

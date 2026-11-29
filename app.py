@@ -1,7 +1,7 @@
 """Agent Autopsy — interactive Gradio demo.
 
 Paste an agent execution trace (or load a bundled example) and get a real
-post-mortem: detected failure patterns + execution flame graph, computed by the
+post-mortem: detected failure patterns + execution graph, computed by the
 genuine `agent-autopsy` analysis engine vendored in `./autopsy`.
 
 Source: the Files tab of this Space
@@ -9,7 +9,9 @@ Source: the Files tab of this Space
 
 from __future__ import annotations
 
+import inspect
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -21,11 +23,20 @@ matplotlib.use("Agg")
 from matplotlib.figure import Figure
 import networkx as nx
 
+_TEXTBOX_PARAMS = inspect.signature(gr.Textbox.__init__).parameters
+# gradio 5 takes show_copy_button; gradio 6 replaced it with a buttons list.
+_COPY_BUTTON = (
+    {"show_copy_button": True} if "show_copy_button" in _TEXTBOX_PARAMS
+    else {"buttons": ["copy"]} if "buttons" in _TEXTBOX_PARAMS else {}
+)
+
 sys.path.insert(0, str(Path(__file__).parent))
 
 from autopsy import AgentTracer  # noqa: E402  (genuine analysis engine)
 from autopsy.report import AutopsyReport  # noqa: E402
 from autopsy.llm_summary import generate_root_cause  # noqa: E402  (optional explain-only LLM layer)
+
+import evaluation_tables  # noqa: E402
 
 from examples_traces import EXAMPLES  # noqa: E402
 
@@ -46,7 +57,7 @@ _NODE_COLORS = {
 _SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
 
-# The flame graph is 1.25 inches wide per step at 120 dpi; past ~109 steps it exceeds the 16,383 px image limit.
+# The execution graph is 1.25 inches wide per step at 120 dpi; past ~109 steps it exceeds the 16,383 px image limit.
 MAX_STEPS = 100
 
 
@@ -75,9 +86,16 @@ def replay_trace(trace: dict[str, Any]) -> AutopsyReport:
                 if value is None:
                     continue
                 try:
-                    float(value)
+                    number = float(value)
+                except OverflowError:
+                    raise ValueError(f"Step {i}: `{field}` must be a finite number, got {value!r}.")
                 except (TypeError, ValueError):
                     raise ValueError(f"Step {i}: `{field}` must be a number, got {step.get(field)!r}.")
+                # JSON can decode non-finite values, which cannot be converted to integer counts.
+                if not math.isfinite(number):
+                    raise ValueError(f"Step {i}: `{field}` must be a finite number, got {value!r}.")
+                if number < 0:
+                    raise ValueError(f"Step {i}: `{field}` must be a non-negative number, got {value!r}.")
 
             if step_type == "LLM_CALL":
                 tracer.record_llm_call(
@@ -116,7 +134,7 @@ def replay_trace(trace: dict[str, Any]) -> AutopsyReport:
 
 
 def render_graph(report: AutopsyReport):
-    """Render the execution DAG as a left-to-right flame graph image."""
+    """Render the execution DAG as a left-to-right graph image."""
     graph = report.graph
     nodes = graph.get("nodes", [])
     edges = graph.get("edges", [])
@@ -168,7 +186,7 @@ def render_graph(report: AutopsyReport):
     )
 
     ax.set_title(
-        f"Execution flame graph — {report.agent_name}  "
+        f"Execution graph — {report.agent_name}  "
         f"({report.total_steps} steps, status: {report.status})",
         fontsize=11,
         fontweight="bold",
@@ -201,19 +219,36 @@ def _post_mortem_markdown(report: AutopsyReport) -> str:
         "",
     ]
     if not report.failure_patterns:
-        lines.append("✅ No failure patterns detected — the agent completed cleanly.")
+        if report.status == "SUCCESS":
+            lines.append("✅ No failure patterns detected — the agent completed cleanly.")
+        else:
+            lines.append(
+                f"No failure patterns detected, but the run is marked **{report.status}** "
+                "because the trace records an error or timeout step. Check whether the agent recovered from it."
+            )
     else:
         emoji = {"CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡", "LOW": "🔵"}
         ordered = sorted(
             report.failure_patterns, key=lambda p: _SEVERITY_ORDER.get(p.severity, 9)
         )
+        # Each input step records one node, so only the synthetic endpoints are skipped.
+        step_numbers = {
+            node["id"]: i
+            for i, node in enumerate(
+                node for node in report.graph["nodes"] if node["type"] not in ("START", "END")
+            )
+        }
         for p in ordered:
+            affected = ", ".join(
+                f"step {step_numbers[s]} (`{s}`)" if s in step_numbers else f"`{s}`"
+                for s in p.step_ids
+            )
             lines += [
                 f"#### {emoji.get(p.severity, '⚪')} {p.name} — `{p.severity}`",
                 "",
                 f"{p.description}",
                 "",
-                f"**Affected steps:** {', '.join(f'`{s}`' for s in p.step_ids) or '—'}",
+                f"**Affected steps:** {affected or '—'}",
                 "",
                 f"**Recommendation:** {p.recommendation}",
                 "",
@@ -294,7 +329,7 @@ _INTRO = """
   <h1>🔬 Agent Autopsy</h1>
   <p>Framework-agnostic post-mortems for LLM agents. Paste an execution trace and
   get the <b>real</b> failure-pattern analysis — infinite loops, token storms,
-  goal drift, error cascades — plus an execution flame graph.</p>
+  goal drift, error cascades — plus an execution graph.</p>
   <p style="font-size:.9rem">
     Powered by the agent-autopsy analysis engine (source in the Files tab).
     Deterministic detectors + CPU sentence embeddings · networkx · no GPU.
@@ -303,15 +338,27 @@ _INTRO = """
     The detectors are rule-based and are the source of truth. An optional
     LLM layer can then <i>explain</i> the findings in plain language (it never
     overrides them, and degrades to a templated recap when no model is reachable).
-    Verified on the bundled example traces; goal-drift detection can
-    false-positive on long, legitimately evolving tasks. Treat findings as
+    Goal-drift detection can false-positive on long, legitimately evolving tasks. Treat findings as
     signals, not verdicts.
   </p>
 </div>
 """
 
-with gr.Blocks(title="Agent Autopsy") as demo:
+with gr.Blocks(
+    theme=gr.themes.Soft(primary_hue="blue"), css=_CSS, title="Agent Autopsy"
+) as demo:
     gr.HTML(_INTRO)
+    try:
+        tables = evaluation_tables.render_all()
+    except FileNotFoundError:
+        gr.Markdown("evaluation results not available")
+    else:
+        gr.Markdown(tables["summary"])
+        with gr.Accordion("How well does it work on outside data?", open=False):
+            gr.Markdown("### Which step caused the failure? (Who&When)\n\n" + tables["attribution"])
+            gr.Markdown("### Flagging failed vs clean runs (fresh MAD frameworks, frozen test set)\n\n"
+                        + tables["fresh"])
+            gr.Markdown("### Earlier Magentic-One check (tuned)\n\n" + tables["magentic"])
 
     with gr.Row():
         with gr.Column(scale=5):
@@ -325,18 +372,21 @@ with gr.Blocks(title="Agent Autopsy") as demo:
                 value=json.dumps(next(iter(EXAMPLES.values())), indent=2),
                 lines=18,
                 max_lines=28,
-                buttons=["copy"],
+                **_COPY_BUTTON,
             )
             analyze_btn = gr.Button("🔍 Run Autopsy", variant="primary", size="lg")
             gr.Markdown(
                 '**Trace schema:** `{ "name": str, "steps": [ { "type": '
                 '"LLM_CALL|TOOL_CALL|DECISION|MEMORY_READ|ERROR", ... } ] }`.  '
-                "LLM steps accept `model, prompt, response, latency_ms, tokens, context_window`."
+                "LLM_CALL: `model, prompt, response, latency_ms, tokens, context_window`. "
+                "TOOL_CALL: `tool_name, args, result, latency_ms`. MEMORY_READ: `key, value`. "
+                "DECISION: `description`. ERROR: `error`. "
+                "Report step numbers are 0-based positions in `steps`."
             )
 
         with gr.Column(scale=7):
             gr.Markdown("### 3 · Autopsy report")
-            graph_plot = gr.Plot(label="Execution flame graph")
+            graph_plot = gr.Plot(label="Execution graph")
             post_mortem = gr.Markdown()
             explain_btn = gr.Button(
                 "🧠 Explain root cause (optional LLM)", size="sm"
@@ -376,4 +426,4 @@ with gr.Blocks(title="Agent Autopsy") as demo:
     )
 
 if __name__ == "__main__":
-    demo.launch(theme=gr.themes.Soft(primary_hue="blue"), css=_CSS)
+    demo.launch()

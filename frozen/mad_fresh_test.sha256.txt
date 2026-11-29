@@ -1,0 +1,8 @@
+frozen_utc: 2026-11-25T04:57:36Z
+source: mcemri/MAD@95118ac951421753cf1deb87ddea3b01e693c41b (MAD_full_dataset.json), frameworks AG2 and MetaGPT only (never read by earlier evaluations)
+split: eval/splits.py, seed 20261124, 60% test within each framework, duplicate trajectories dropped
+mad_fresh_test.jsonl sha256=c2383a392d7a185dbb305c22a5abdb4573294e742b7f8f22feecbb490561d2ac bytes=5331713 n=616
+mad_fresh_dev.jsonl sha256=d01311763361cf050a9aad77c352c157e13b3839449b105da98830a5e7321d06 bytes=3566524 n=411
+test counts: AG2 172 failed / 186 clean; MetaGPT 245 failed / 13 clean
+ids: frozen/mad_fresh_test.ids.txt (616 ids, sha256 dcaa5cf0e9eb4954cef42d70d03737752432cdb8bf0a613cf51e03ca0443d7b2)
+status: frozen before the engine or any baseline was run on these traces
