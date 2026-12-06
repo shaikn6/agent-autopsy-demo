@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 import uuid
 from dataclasses import dataclass
@@ -117,11 +116,6 @@ class AutopsyReport:
         return "\n".join(lines)
 
     def to_html(self) -> str:
-        # Every interpolated value below sits in a text node, so quote=False keeps
-        # output for safe inputs (e.g. the apostrophes in the summary) unchanged.
-        def esc(value: Any) -> str:
-            return html.escape(str(value), quote=False)
-
         severity_color = {
             "CRITICAL": "#dc2626",
             "HIGH": "#ea580c",
@@ -136,15 +130,15 @@ class AutopsyReport:
                 color = severity_color.get(p.severity, "#6b7280")
                 pattern_html += f"""
                 <div style="border-left:4px solid {color};padding:8px 16px;margin:12px 0;background:#fafafa;">
-                  <strong style="color:{color}">[{esc(p.severity)}] {esc(p.name)}</strong>
-                  <p>{esc(p.description)}</p>
-                  <p><em>Recommendation:</em> {esc(p.recommendation)}</p>
-                  <p><small>Steps: {esc(", ".join(p.step_ids))}</small></p>
+                  <strong style="color:{color}">[{p.severity}] {p.name}</strong>
+                  <p>{p.description}</p>
+                  <p><em>Recommendation:</em> {p.recommendation}</p>
+                  <p><small>Steps: {", ".join(p.step_ids)}</small></p>
                 </div>"""
 
         node_rows = "".join(
-            f"<tr><td><code>{esc(n['id'])}</code></td><td>{esc(n['type'])}</td>"
-            f"<td>{n.get('tokens_used', 0):,}</td><td>{esc(n['timestamp'])}</td></tr>"
+            f"<tr><td><code>{n['id']}</code></td><td>{n['type']}</td>"
+            f"<td>{n.get('tokens_used', 0):,}</td><td>{n['timestamp']}</td></tr>"
             for n in self.graph.get("nodes", [])
         )
 
@@ -156,7 +150,7 @@ class AutopsyReport:
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Autopsy — {esc(self.agent_name)}</title>
+  <title>Autopsy — {self.agent_name}</title>
   <style>
     body {{ font-family: system-ui, sans-serif; max-width: 960px; margin: 40px auto; padding: 0 20px; color: #111; }}
     h1 {{ border-bottom: 2px solid #e5e7eb; padding-bottom: 8px; }}
@@ -167,16 +161,16 @@ class AutopsyReport:
   </style>
 </head>
 <body>
-  <h1>Autopsy Report — {esc(self.agent_name)}</h1>
+  <h1>Autopsy Report — {self.agent_name}</h1>
   <p>
-    <span class="badge">{esc(self.status)}</span>
-    &nbsp; Run <code>{esc(self.run_id)}</code>
+    <span class="badge">{self.status}</span>
+    &nbsp; Run <code>{self.run_id}</code>
     &nbsp;|&nbsp; {self.total_steps} steps
     &nbsp;|&nbsp; {self.total_tokens:,} tokens
     &nbsp;|&nbsp; {self.total_latency_ms:.0f} ms
   </p>
   <h2>Summary</h2>
-  <p>{esc(self.summary) if self.summary else "<em>No summary generated.</em>"}</p>
+  <p>{self.summary or "<em>No summary generated.</em>"}</p>
   <h2>Failure Patterns</h2>
   {pattern_html}
   <h2>Execution Graph</h2>

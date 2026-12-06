@@ -28,7 +28,7 @@ def test_only_documented_files_differ_from_scoring_time():
     mismatches = {
         filename for expected, filename in records if _sha256(ROOT / filename) != expected
     }
-    assert mismatches == {"app.py", "autopsy/patterns.py", "autopsy/report.py"}
+    assert mismatches == {"app.py", "autopsy/patterns.py"}
 
 
 def test_scoring_app_matches_recorded_hash():

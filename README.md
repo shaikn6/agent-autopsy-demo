@@ -189,12 +189,10 @@ Pinned revisions: `Kevin355/Who_and_When@59b9fcba1aaed7bbf206b5f4d3c68b8face2f49
 `eval/llm_judge.py` (Qwen2.5-7B-Instruct at a pinned revision, greedy decoding, prompt fixed in `frozen/` before
 scoring), which needs a GPU (about 15 minutes on an A10G) and writes `eval/llm_judge_results.json`.
 
-`eval/reproduce.sh` first checks the engine and scorer files against `eval/engine_manifest.sha256.txt`. Three of
-them changed after the frozen test sets were scored: `app.py` (layout and wording only), `autopsy/patterns.py`
-(the embedding revision pin) and `autopsy/report.py` (HTML escaping in `to_html`, which no scorer calls).
-`frozen/2026-11-25_round3_engine_note.txt` states what changed for the first two and records a rerun
-of all three scorers with the current files that reproduced `eval/*.json` byte for byte;
-`frozen/2026-11-30_report_html_escape_note.txt` covers `autopsy/report.py`. The two frozen test data
+`eval/reproduce.sh` first checks the engine and scorer files against `eval/engine_manifest.sha256.txt`. Two of
+them changed after the frozen test sets were scored: `app.py` (layout and wording only) and `autopsy/patterns.py`
+(the embedding revision pin). `frozen/2026-11-25_round3_engine_note.txt` states what changed and records a rerun
+of all three scorers with the current files that reproduced `eval/*.json` byte for byte. The two frozen test data
 files are not in the repository; the scorers rebuild them from the pinned datasets and refuse to score unless
 their sha256 matches `frozen/`.
 
