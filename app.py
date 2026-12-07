@@ -202,6 +202,15 @@ def render_graph(report: AutopsyReport):
 def _post_mortem_markdown(report: AutopsyReport) -> str:
     """Compose the post-mortem view from the report's real summary + patterns."""
     icon = {"SUCCESS": "🟢", "FAILED": "🔴", "TIMEOUT": "🟡"}.get(report.status, "⚪")
+    status_label = report.status
+    # A trace can complete without an error step yet still carry critical failure
+    # patterns (e.g. a token explosion). Reflect the worst finding in the header so a
+    # run with a CRITICAL issue is never shown as a clean green success.
+    if report.failure_patterns:
+        worst = min(report.failure_patterns, key=lambda p: _SEVERITY_ORDER.get(p.severity, 9))
+        icon = {"CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡", "LOW": "🔵"}.get(worst.severity, icon)
+        if report.status == "SUCCESS":
+            status_label = "COMPLETED — failure patterns detected"
     lines = [
         f"## {icon} Post-Mortem — `{report.agent_name}`",
         "",
@@ -209,7 +218,7 @@ def _post_mortem_markdown(report: AutopsyReport) -> str:
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Status | **{report.status}** |",
+        f"| Status | **{status_label}** |",
         f"| Steps | {report.total_steps} |",
         f"| Tokens | {report.total_tokens:,} |",
         f"| Duration | {report.total_latency_ms:.0f} ms |",
