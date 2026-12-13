@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from threading import Lock
@@ -18,6 +19,16 @@ class FailurePattern:
     description: str
     step_ids: list[str]
     recommendation: str
+
+
+def _stable_repr(value: object) -> str:
+    """An order-stable string key for tool args/results. ``json.dumps(sort_keys=True)``
+    raises on a dict with mixed-type keys (str vs int are not orderable); fall back to
+    ``repr`` so one unsortable args dict cannot abort the whole scan."""
+    try:
+        return json.dumps(value, sort_keys=True, default=str)
+    except TypeError:
+        return repr(value)
 
 
 class FailurePatternDetector:
@@ -54,12 +65,14 @@ class FailurePatternDetector:
         patterns.extend(self._detect_goal_drift(graph))
         patterns.extend(self._detect_empty_tool_loop(graph))
         patterns.extend(self._detect_redundant_tool_calls(graph, loops))
-        # TOKEN_EXPLOSION already owns the last oversized call; do not double-report it as a cost runaway.
-        if not any(p.name == "TOKEN_EXPLOSION" for p in patterns):
-            patterns.extend(self._detect_cost_runaway(graph))
-        patterns.extend(self._detect_error_cascade(graph))
-        if not any(p.name == "ERROR_CASCADE" for p in patterns):  # a cascade already says the run ended in errors
-            patterns.extend(self._detect_unrecovered_error(graph))
+        # _detect_cost_runaway already returns nothing when the last call is itself a TOKEN_EXPLOSION, so the
+        # two never double-report; an earlier explosion must not hide a genuine runaway in the tail.
+        patterns.extend(self._detect_cost_runaway(graph))
+        cascades = self._detect_error_cascade(graph)
+        patterns.extend(cascades)
+        # A cascade only covers the run's final error when that error is one of its own steps; pass the cascades
+        # so a later, standalone unrecovered error (after a recovered cascade) is still reported.
+        patterns.extend(self._detect_unrecovered_error(graph, cascades))
         return patterns
 
     # ------------------------------------------------------------------
@@ -109,7 +122,7 @@ class FailurePatternDetector:
                                   ("the same result", metadata.get("result"))):
                 if reason == "the same result" and value in self._EMPTY_RESULTS:
                     continue
-                key = (tool, reason, json.dumps(value, sort_keys=True, default=str))
+                key = (tool, reason, _stable_repr(value))
                 tool_groups.setdefault(key, []).append(node["id"])
 
         reported: set[tuple[str, ...]] = set()
@@ -196,10 +209,10 @@ class FailurePatternDetector:
         return []
 
     def _detect_token_explosion(self, graph: ExecutionGraph) -> list[FailurePattern]:
-        """TOKEN_EXPLOSION: a single step consumes >80 % of the context window."""
+        """TOKEN_EXPLOSION: a single step consumes at least 80 % of the context window."""
         patterns: list[FailurePattern] = []
         for node in graph.nodes():
-            tokens = node.get("tokens_used", 0)
+            tokens = node.get("tokens_used") or 0
             raw_cw = node["metadata"].get("context_window")
             if raw_cw is None:
                 raw_cw = self.DEFAULT_CONTEXT_WINDOW
@@ -273,33 +286,18 @@ class FailurePatternDetector:
 
         patterns: list[FailurePattern] = []
         run_tool: str | None = None
-        run_count = 0
         run_ids: list[str] = []
 
-        for node in tool_nodes:
-            tool = str(node["metadata"].get("tool_name", ""))
-            result = node["metadata"].get("result")
-            is_empty = result in (None, "", [], {}, "null", "[]", "{}")
-
-            if is_empty and tool == run_tool:
-                run_count += 1
-                run_ids.append(node["id"])
-            elif is_empty:
-                run_tool = tool
-                run_count = 1
-                run_ids = [node["id"]]
-            else:
-                run_tool = None
-                run_count = 0
-                run_ids = []
-
-            if run_count >= self.EMPTY_RETRY_THRESHOLD:
+        def flush() -> None:
+            # One finding per run, carrying its full length — not one per step past the threshold,
+            # which split a single run into several truncated findings.
+            if len(run_ids) >= self.EMPTY_RETRY_THRESHOLD:
                 patterns.append(
                     FailurePattern(
                         name="EMPTY_TOOL_LOOP",
                         severity="MEDIUM",
                         description=(
-                            f"Tool '{tool}' returned empty result {run_count} consecutive times."
+                            f"Tool '{run_tool}' returned empty result {len(run_ids)} consecutive times."
                         ),
                         step_ids=list(run_ids),
                         recommendation=(
@@ -308,11 +306,24 @@ class FailurePatternDetector:
                         ),
                     )
                 )
-                # Reset to avoid duplicate reports for the same run
+
+        for node in tool_nodes:
+            tool = str(node["metadata"].get("tool_name", ""))
+            result = node["metadata"].get("result")
+            is_empty = result in (None, "", [], {}, "null", "[]", "{}")
+
+            if is_empty and tool == run_tool:
+                run_ids.append(node["id"])
+                continue
+            flush()  # the previous run ended (different tool or a non-empty result)
+            if is_empty:
+                run_tool = tool
+                run_ids = [node["id"]]
+            else:
                 run_tool = None
-                run_count = 0
                 run_ids = []
 
+        flush()
         return patterns
 
     def _detect_redundant_tool_calls(
@@ -337,7 +348,7 @@ class FailurePatternDetector:
         groups: dict[tuple[str, str], list[dict]] = {}
         for node in tool_nodes:
             tool = str(node["metadata"].get("tool_name", ""))
-            args_key = json.dumps(node["metadata"].get("args", {}), sort_keys=True, default=str)
+            args_key = _stable_repr(node["metadata"].get("args", {}))
             groups.setdefault((tool, args_key), []).append(node)
 
         patterns: list[FailurePattern] = []
@@ -469,7 +480,9 @@ class FailurePatternDetector:
             or (isinstance(result, str) and result.strip().lower().startswith(("error", "exception", "traceback")))
         )
 
-    def _detect_unrecovered_error(self, graph: ExecutionGraph) -> list[FailurePattern]:
+    def _detect_unrecovered_error(
+        self, graph: ExecutionGraph, cascades: list[FailurePattern] = ()
+    ) -> list[FailurePattern]:
         """UNRECOVERED_ERROR: an error occurred and no tool call succeeded afterwards.
 
         ERROR_CASCADE needs consecutive errors, but in a real agent every error is followed by an LLM call that
@@ -485,6 +498,8 @@ class FailurePatternDetector:
                 pending = None
         if pending is None:
             return []
+        if any(pending in c.step_ids for c in cascades):
+            return []  # the run's final error is already reported as part of an ERROR_CASCADE
         return [
             FailurePattern(
                 name="UNRECOVERED_ERROR",
@@ -513,10 +528,14 @@ def _cosine_similarity_bow(text_a: str, text_b: str) -> float:
     """Bag-of-words cosine similarity — zero-dependency approximation."""
     if not text_a or not text_b:
         return 0.0
+    if text_a == text_b:
+        return 1.0
 
     def tokenise(t: str) -> Counter[str]:
+        # Keep alphanumeric word pieces so JSON/code/number-heavy prompts (e.g. "Q3",
+        # '{"task":"A"}') still produce tokens instead of an empty vector that scores 0.
         return Counter(
-            w.lower() for w in t.split() if w.isalpha() and w.lower() not in _STOPWORDS
+            w for w in re.findall(r"[a-z0-9]+", t.lower()) if w not in _STOPWORDS
         )
 
     vec_a = tokenise(text_a)
@@ -557,21 +576,28 @@ _embedder_loaded = False
 _EMBED_CACHE_MAX = 4096
 _embed_cache: OrderedDict[str, tuple[float, ...]] = OrderedDict()
 _embed_cache_lock = Lock()
+_embed_load_lock = Lock()
 
 
 def _get_embedder() -> object | None:
     """Return a cached TextEmbedding, or None if embeddings are unavailable."""
     global _embedder, _embedder_loaded
     if not _embedder_loaded:
-        _embedder_loaded = True
-        try:
-            from fastembed import TextEmbedding
-            from huggingface_hub import snapshot_download
+        # Hold the lock across the whole load and set the flag only when it finishes, so a
+        # concurrent caller waits for the result instead of seeing _embedder still None
+        # (which would silently switch that request to the bag-of-words fallback).
+        with _embed_load_lock:
+            if not _embedder_loaded:
+                try:
+                    from fastembed import TextEmbedding
+                    from huggingface_hub import snapshot_download
 
-            path = snapshot_download(_EMBED_MODEL_REPO, revision=_EMBED_MODEL_REVISION)
-            _embedder = TextEmbedding(model_name=_EMBED_MODEL_NAME, specific_model_path=path)
-        except Exception:
-            _embedder = None  # degrade to bag-of-words
+                    path = snapshot_download(_EMBED_MODEL_REPO, revision=_EMBED_MODEL_REVISION)
+                    _embedder = TextEmbedding(model_name=_EMBED_MODEL_NAME, specific_model_path=path)
+                except Exception:
+                    _embedder = None  # degrade to bag-of-words
+                finally:
+                    _embedder_loaded = True
     return _embedder
 
 
