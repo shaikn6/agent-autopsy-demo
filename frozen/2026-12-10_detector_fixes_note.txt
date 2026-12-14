@@ -1,0 +1,54 @@
+written_utc: 2026-12-10T10:05Z
+subject: post-scoring correction note for autopsy/patterns.py (detector fixes); frozen/dev_choices_and_engine.sha256.txt left unchanged
+
+1. What changed
+- autopsy/patterns.py (was 1b387dc27785f8f7d75764c77aa4502e793bd09a37b081f804cc9490a4774bcb,
+  now bed85dc3fd3c3cb14ba4098e3673a15d354067844d7e8cf3ad3da22007357a7e). eval/engine_manifest.sha256.txt
+  bumped to match. patterns.py stays in the documented-diff set {app.py, autopsy/patterns.py, autopsy/report.py},
+  so tests/test_engine_manifest.py::test_only_documented_files_differ_from_scoring_time is unchanged.
+- The scoring-time hash in frozen/dev_choices_and_engine.sha256.txt (autopsy/patterns.py 0e6e3315...) is left as is.
+
+  Robustness fixes (cannot affect any scored trace):
+  - Unsortable tool-arg keys no longer crash the scan. The two INFINITE_LOOP / REDUNDANT_TOOL_CALL grouping keys
+    used json.dumps(value, sort_keys=True), which raises TypeError on a dict with mixed-type keys. A helper
+    _stable_repr falls back to repr only when json.dumps raises; for every JSON-serialisable value it returns the
+    identical string, so grouping is unchanged on all scored traces.
+  - tokens_used of None no longer crashes TOKEN_EXPLOSION (node.get("tokens_used") or 0). Only the None case
+    differs from the old node.get("tokens_used", 0), and on that case the old code raised, so any trace with a
+    None here would have crashed the original scoring run; none did.
+  - The bag-of-words GOAL_DRIFT fallback now tokenises alphanumerics and short-circuits identical text to 1.0.
+    This path is reached only when _get_embedder() is None. eval/reproduce.sh refuses to run without the embedder,
+    and all scorers record goal_drift_backend="embedding", so the fallback is never on the scored path.
+  - The embedder load is now lock-guarded (the loaded flag is set only after the attempt). Single-threaded scoring
+    loads the same model once, so embeddings are unchanged.
+  - TOKEN_EXPLOSION docstring aligned to the code's ">= 80%" (no behaviour change).
+
+  Semantic detector fixes (change behaviour only on failure shapes absent from the scored traces; see section 2):
+  - EMPTY_TOOL_LOOP now emits one finding per run carrying its true length, instead of emitting at the threshold
+    and resetting (which split a run of N empties into several truncated findings reporting "3").
+  - COST_RUNAWAY is no longer suppressed in detect() whenever any TOKEN_EXPLOSION exists. _detect_cost_runaway
+    already returns nothing when the last call is itself a TOKEN_EXPLOSION, so the two never double-report; the old
+    guard let an early explosion hide a genuine runaway in the tail.
+  - UNRECOVERED_ERROR is no longer suppressed by any ERROR_CASCADE. The cascades are passed in and a pending final
+    error is suppressed only when it is itself one of a cascade's steps, so a standalone unrecovered error after a
+    recovered cascade is reported.
+  All five are covered by failing-then-passing tests in tests/test_detector_fixes.py, verified against the real
+  autopsy.graph.ExecutionGraph (not stubs).
+
+2. Could results be affected? Checked by rerun, not argued
+- HF job 6b1a642727757469b9723f22 (cpu-upgrade, python:3.11-slim) copied the Space to a writable dir and ran
+  eval/reproduce.sh twice on the SAME host: once on the pristine engine (base), once after overlaying the files
+  above (A+B). The pristine manifest and the bumped manifest each passed their own check; the embedder loaded from
+  the pinned revision d13954661f83248295ba75c1ed411eef3b7b936e both times.
+    COMMITTED vs BASE  results/attribution/fresh  IDENTICAL  (REPRODUCIBLE)
+    BASE vs A+B        results/attribution/fresh  IDENTICAL  (BATCH-B-NEUTRAL)
+  committed = base = A+B sha256:
+    eval/results.json             3bf3312878f1a1edce1a12ca02fa3a1cedf68bf87674c6060cde8f4aac0634cd
+    eval/attribution_results.json f95730ab99b1dd5cc7093a4602442acb34fd8268a09d7307fd35b56a0b0efb9a
+    eval/fresh_results.json       3f7f2d8165fd2433f6bb5daa16b2ebe5e299a8aed3761316ed9c668680cae39c
+  So every reported number is unchanged with the fixed engine. The semantic fixes change detection only on failure
+  shapes (over-length empty-tool runs; an early token explosion followed by a tail runaway; a recovered cascade
+  followed by a later standalone error) that do not occur in the Who&When + MAD scored traces. No rule, threshold
+  or choice was changed, and the test sets were not used for any decision.
+- After the A+B run, evaluation_tables.py regenerated README.md (byte-identical, since the numbers are unchanged)
+  and the full suite passed on Linux with the real embedder: 97 passed.

@@ -20,6 +20,7 @@ import gradio as gr
 import matplotlib
 
 matplotlib.use("Agg")
+matplotlib.rcParams["text.parse_math"] = False  # a "$" in an agent/tool name is literal text, not LaTeX math
 from matplotlib.figure import Figure
 import networkx as nx
 
@@ -206,11 +207,12 @@ def _post_mortem_markdown(report: AutopsyReport) -> str:
     # A trace can complete without an error step yet still carry critical failure
     # patterns (e.g. a token explosion). Reflect the worst finding in the header so a
     # run with a CRITICAL issue is never shown as a clean green success.
-    if report.failure_patterns:
+    # Only let a pattern's severity set the icon when the run itself SUCCEEDED; a FAILED or
+    # TIMEOUT run keeps its red/yellow icon even when the worst pattern is only MEDIUM/LOW.
+    if report.failure_patterns and report.status == "SUCCESS":
         worst = min(report.failure_patterns, key=lambda p: _SEVERITY_ORDER.get(p.severity, 9))
         icon = {"CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡", "LOW": "🔵"}.get(worst.severity, icon)
-        if report.status == "SUCCESS":
-            status_label = "COMPLETED — failure patterns detected"
+        status_label = "COMPLETED — failure patterns detected"
     lines = [
         f"## {icon} Post-Mortem — `{report.agent_name}`",
         "",
