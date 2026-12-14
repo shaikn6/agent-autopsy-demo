@@ -1,3 +1,8 @@
 [lint]
 # Core pyflakes and pycodestyle error rules: real bugs, no restyling.
 select = ["E4", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# app.py configures matplotlib before importing Figure and is hash-pinned to the
+# Space copy (eval/engine_manifest.sha256.txt), so it is not edited for import order.
+"app.py" = ["E402"]
