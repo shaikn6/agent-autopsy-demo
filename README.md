@@ -247,6 +247,6 @@ flowchart LR
     F -.optional.-> G[LLM root-cause<br/>HF Inference, falls back to template]
 ```
 
-- Source: the Files tab of this Space
+- Source: this repository
 - Contact: github.com/shaikn6/agent-autopsy-demo
 - License: MIT
