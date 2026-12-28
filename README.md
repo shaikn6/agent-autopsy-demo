@@ -33,7 +33,8 @@ Paste an agent trace (or load a bundled example) and the app replays it through 
 
 - **Deterministic (source of truth).** Every pattern, severity, affected step and the post-mortem summary come from
   the rules in `autopsy/patterns.py`. `GOAL_DRIFT` compares prompts with CPU sentence embeddings (fastembed, ONNX,
-  no torch), with a bag-of-words cosine fallback if the model cannot load. No network or API key is needed.
+  no torch), with a bag-of-words cosine fallback if the model cannot load. No API key is needed; the embedding
+  model downloads the first time it is needed (then is cached), and the bag-of-words fallback runs if that download fails.
 - **Generated (optional, explanatory only).** The "Explain root cause" button sends the detected patterns and a
   short trace digest to an LLM through the Hugging Face Inference API and asks it to narrate the likely root cause
   and the most important fix. It never overrides a detector and can be wrong. Without an `HF_TOKEN` secret, or when
@@ -247,6 +248,6 @@ flowchart LR
     F -.optional.-> G[LLM root-cause<br/>HF Inference, falls back to template]
 ```
 
-- Source: this repository
+- Source: the Files tab of this Space
 - Contact: github.com/shaikn6/agent-autopsy-demo
 - License: MIT
